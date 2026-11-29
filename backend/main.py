@@ -19,12 +19,13 @@ from app.metrics import UPSTREAM_REQUEST_DURATION, UPSTREAM_REQUESTS
 from app.models import APIKey, User
 from app.observability import CORRELATION_HEADER, ObservabilityMiddleware
 from app.redis import redis_client
-from app.routes import DOWNSTREAM_SERVICES
+from app.routes import SERVICES, InvalidPath, build_target_url
 from app.schemas import (
     APIKeyInfo,
     APIKeyResponse,
     AuthResponse,
     RegisterResponse,
+    ServiceInfo,
     UserLoginRequest,
     UserRegisterRequest,
 )
@@ -74,6 +75,10 @@ async def lifespan(app: FastAPI):
     # One shared client for all proxied requests, so connections are
     # pooled and reused instead of opened for every request.
     app.state.http_client = httpx.AsyncClient(timeout=settings.downstream_timeout)
+    logger.info(
+        "Downstream services registered",
+        extra={"services": sorted(SERVICES)},
+    )
     yield
     await app.state.http_client.aclose()
 
@@ -308,24 +313,35 @@ async def test_api_key(
     }
 
 
-@app.api_route(
-    "/api/v1/proxy/{service}/{path:path}",
-    methods=["GET", "POST", "PUT", "DELETE", "PATCH"]
-)
+@app.get("/api/v1/services", response_model=list[ServiceInfo])
+async def list_services(current_user: User = Depends(get_current_user)):
+    """The service names that can be used in /api/v1/proxy/{service}/..."""
+    return [
+        ServiceInfo(name=service.name, timeout_seconds=service.timeout)
+        for service in sorted(SERVICES.values(), key=lambda s: s.name)
+    ]
+
+
 async def proxy_request(
     service: str,
     path: str,
     request: Request,
     key: APIKey = Depends(get_current_api_key)
 ):
-    base_url = DOWNSTREAM_SERVICES.get(service)
+    registered = SERVICES.get(service)
 
-    if base_url is None:
+    if registered is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Service not found"
         )
-    target_url = f"{base_url}/{path}"
+    try:
+        target_url = build_target_url(registered, path)
+    except InvalidPath:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid path"
+        )
 
     body = await request.body()
 
@@ -348,7 +364,8 @@ async def proxy_request(
             url=target_url,
             params=request.query_params,
             headers=headers,
-            content=body
+            content=body,
+            timeout=registered.timeout,
         )
         if response.status_code >= 500:
             outcome = "http_5xx"
@@ -398,4 +415,15 @@ async def proxy_request(
         content=response.content,
         status_code=response.status_code,
         headers=response_headers
+    )
+
+
+# One route per method (instead of one route for all five), so each gets its
+# own operation id in the OpenAPI schema.
+for _method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+    app.add_api_route(
+        "/api/v1/proxy/{service}/{path:path}",
+        proxy_request,
+        methods=[_method],
+        name=f"proxy_{_method.lower()}",
     )

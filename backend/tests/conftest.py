@@ -5,6 +5,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.routes import Service
 from app.security import get_current_api_key
 from main import app
 
@@ -85,7 +86,9 @@ def fake_downstream(mocked_client):
     had_client = hasattr(app.state, "http_client")
     original_client = getattr(app.state, "http_client", None)
 
-    with patch.dict("main.DOWNSTREAM_SERVICES", {"hello": "http://downstream.test"}):
+    with patch.dict(
+        "main.SERVICES", {"hello": Service("hello", "http://downstream.test", 10.0)}, clear=True
+    ):
 
         def use(handler):
             app.state.http_client = httpx.AsyncClient(

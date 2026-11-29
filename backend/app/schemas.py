@@ -54,3 +54,10 @@ class APIKeyInfo(BaseModel):
 class RegisterResponse(BaseModel):
     message: str
     username: str
+
+
+class ServiceInfo(BaseModel):
+    """A registered downstream service. The URL is internal, so it is not shown."""
+
+    name: str
+    timeout_seconds: float

@@ -7,6 +7,9 @@ from unittest.mock import patch
 
 import pytest
 
+from app.config import settings
+from app.routes import Service
+
 pytestmark = pytest.mark.integration
 
 REAL_DOWNSTREAM = "http://127.0.0.1:8001"
@@ -80,7 +83,7 @@ def test_generated_key_is_active(client, new_access_token):
 
 
 def test_proxy_reaches_the_real_downstream(client, api_key):
-    with patch.dict("main.DOWNSTREAM_SERVICES", {"hello": REAL_DOWNSTREAM}):
+    with patch.dict("main.SERVICES", {"hello": Service("hello", REAL_DOWNSTREAM, settings.downstream_timeout)}):
         response = client.get(
             "/api/v1/proxy/hello/hello", headers={"X-API-Key": api_key}
         )
@@ -90,7 +93,7 @@ def test_proxy_reaches_the_real_downstream(client, api_key):
 
 
 def test_proxy_timeout(client, api_key):
-    with patch.dict("main.DOWNSTREAM_SERVICES", {"hello": REAL_DOWNSTREAM}):
+    with patch.dict("main.SERVICES", {"hello": Service("hello", REAL_DOWNSTREAM, settings.downstream_timeout)}):
         response = client.get(
             "/api/v1/proxy/hello/slow", headers={"X-API-Key": api_key}
         )
@@ -100,7 +103,7 @@ def test_proxy_timeout(client, api_key):
 
 
 def test_proxy_downstream_unavailable(client, api_key):
-    with patch.dict("main.DOWNSTREAM_SERVICES", {"hello": "http://127.0.0.1:9999"}):
+    with patch.dict("main.SERVICES", {"hello": Service("hello", "http://127.0.0.1:9999", 3.0)}):
         response = client.get(
             "/api/v1/proxy/hello/hello", headers={"X-API-Key": api_key}
         )

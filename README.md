@@ -184,13 +184,22 @@ Each API key has a `quota_limit`. New keys allow **10 requests in any 60-second 
 
 ### Proxy routing
 
-`/api/v1/proxy/{service}/{path}` forwards the request to the base URL registered for `{service}`, with `{path}` appended. One service is registered:
+`/api/v1/proxy/{service}/{path}` forwards the request to the base URL registered for `{service}`, with `{path}` appended. Any number of services can be registered with the `DOWNSTREAM_SERVICES` setting, a JSON object of name to URL (or to an object with a URL and its own timeout):
 
-| Service name | Base URL setting |
-|---|---|
-| `hello` | `DOWNSTREAM_HELLO_URL` |
+```
+DOWNSTREAM_SERVICES='{"hello": "http://downstream:8001", "billing": {"url": "http://billing:9000/api", "timeout": 5}}'
+```
 
-The demo downstream service exposes:
+- Names are 1-32 lowercase letters, digits or hyphens and are case-sensitive.
+- A URL must be `http://` or `https://` with a host and no credentials, query string or fragment. A path prefix such as `/api` is kept, so `/api/v1/proxy/billing/invoices/7` goes to `http://billing:9000/api/invoices/7`.
+- `timeout` (seconds, up to 120) is optional and falls back to `DOWNSTREAM_TIMEOUT`.
+- A bad value stops the gateway at startup with a clear error, instead of failing on the first request.
+- The older `DOWNSTREAM_HELLO_URL` still registers a `hello` service, so existing `.env` files keep working. An explicit `hello` entry in `DOWNSTREAM_SERVICES` wins.
+- Paths containing `.` or `..` segments (including encoded `%2e%2e`) are rejected with `400`, so a client cannot climb out of a service's URL prefix. Other special characters, such as an encoded `?` or `#`, stay part of the path.
+
+`GET /api/v1/services` (bearer token) lists the registered service names and timeouts, so a client can discover what it can call. Service URLs are internal and are never returned.
+
+The demo service is registered as `hello` and exposes:
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -204,6 +213,7 @@ Gateway error responses:
 | Status | Meaning |
 |---|---|
 | 401 | Missing, invalid, or revoked API key |
+| 400 | Invalid path (dot segments or control characters) |
 | 404 | Unknown service name |
 | 409 | Username already taken, or active key limit reached |
 | 429 | Rate limit exceeded |
@@ -216,11 +226,12 @@ Gateway error responses:
 |---|---|---|
 | `POSTGRES_PASSWORD` | Yes | Password for the `coreapi` database user |
 | `SECRET_KEY` | Yes | Secret used to sign JWTs |
-| `DOWNSTREAM_TIMEOUT` | No | Downstream timeout in seconds (default `10`) |
+| `DOWNSTREAM_SERVICES` | No | JSON object registering downstream services (see [Proxy routing](#proxy-routing)) |
+| `DOWNSTREAM_TIMEOUT` | No | Default downstream timeout in seconds (default `10`) |
 | `LOG_LEVEL` | No | `DEBUG`, `INFO` (default), `WARNING`, `ERROR` or `CRITICAL` |
 | `METRICS_TOKEN` | No | When set, `/metrics` requires `Authorization: Bearer <token>` |
 
-Docker Compose sets `DATABASE_URL`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, and `DOWNSTREAM_HELLO_URL` for the gateway automatically. The same variables, plus `CORS_ORIGINS` (default `http://localhost:5173,http://127.0.0.1:5173`) and `SQL_ECHO`, are read by the app through `backend/app/config.py`, which fails at startup if `SECRET_KEY` or `DATABASE_URL` is missing.
+Docker Compose sets `DATABASE_URL`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, and `DOWNSTREAM_HELLO_URL` (the demo service) for the gateway automatically. To add services, set `DOWNSTREAM_SERVICES` in `.env`, using the container-network hostnames. The same variables, plus `CORS_ORIGINS` (default `http://localhost:5173,http://127.0.0.1:5173`) and `SQL_ECHO`, are read by the app through `backend/app/config.py`, which fails at startup if `SECRET_KEY` or `DATABASE_URL` is missing.
 
 ## Observability
 
@@ -346,7 +357,7 @@ python -m alembic upgrade head
 python -m pytest -q
 ```
 
-All 96 tests should pass in about 30 seconds. The timeout test waits on the 15-second `/slow` endpoint.
+All 151 tests should pass in about 30 seconds. The timeout test waits on the 15-second `/slow` endpoint.
 
 The same backend and frontend checks run on every push through GitHub Actions (`.github/workflows/ci.yml`).
 
@@ -363,6 +374,7 @@ The same backend and frontend checks run on every push through GitHub Actions (`
 | POST | `/api/v1/keys/generate` | Bearer token | Generate an API key |
 | GET | `/api/v1/keys` | Bearer token | List your API keys |
 | DELETE | `/api/v1/keys/{key_id}` | Bearer token | Revoke one of your keys |
+| GET | `/api/v1/services` | Bearer token | List the registered downstream services |
 | GET | `/api/v1/test-api-key` | API key | Verify a key and show its quota |
 | GET, POST, PUT, PATCH, DELETE | `/api/v1/proxy/{service}/{path}` | API key | Forward a request to a downstream service |
 
@@ -372,6 +384,7 @@ The same backend and frontend checks run on every push through GitHub Actions (`
 - **Observable by design:** logs, metrics, and the correlation ID are added by one ASGI middleware, so no endpoint can forget them, and it is the outermost layer, so errors and CORS responses are covered too. Metric labels are bounded sets, never client-controlled values. A failed rate-limiter lookup is counted, because failing open is invisible to clients.
 - **Safe proxying:** hop-by-hop headers and the client's `X-API-Key` and `Host` are not forwarded. Encoding and length headers are dropped from responses because HTTPX has already decoded the body.
 - **Sliding-window rate limiting:** each allowed request is stored in a Redis sorted set, scored by its timestamp. A Lua script drops entries older than the window, counts the rest, and records the new request in one atomic step, so concurrent requests cannot exceed the quota. Redis supplies the clock, so several gateway instances stay consistent. Memory per key is bounded by the quota, and idle keys expire on their own. Compared with a fixed window, this stops a client from sending a full quota just before a reset and another just after. If Redis is down the limiter fails open and logs a warning, so a Redis outage does not take the gateway down.
+- **Service registry:** downstream services are validated configuration, parsed once at startup into immutable objects. Service names become URL parts and metric labels, so they are restricted to a safe pattern, and the path is checked and re-encoded before it is joined to the service URL.
 - **Race-safe key limit:** the per-user key cap is enforced under a row lock, so concurrent requests cannot exceed it.
 - **Timestamps:** stored as timezone-aware UTC.
 - **Containers:** the gateway and downstream run as a non-root user with all Linux capabilities dropped. The gateway healthcheck uses the liveness endpoint, so a Redis outage does not mark it unhealthy.
@@ -391,7 +404,7 @@ The same backend and frontend checks run on every push through GitHub Actions (`
 ## Known Limitations
 
 - Rate limiting stores one entry per allowed request, which suits quotas in the tens or hundreds per window. Very large quotas would need a counter-based approach such as a token bucket.
-- Only one downstream service is registered, and routing is configured through environment variables.
+- Services are registered through an environment variable, so adding one needs a restart. There is no dynamic registration or load balancing across several instances of one service.
 - Revoked keys are kept in the database (soft delete), and there is no cleanup job.
 - No refresh tokens or password reset; access tokens simply expire after 30 minutes.
 - Metrics are kept in each process's memory and reset when it restarts. Running several worker processes would need Prometheus multiprocess mode.

@@ -14,6 +14,7 @@ An API gateway built with FastAPI, PostgreSQL, Redis, and HTTPX. Users register,
 - [Using the API](#using-the-api)
 - [Configuration](#configuration)
 - [Observability](#observability)
+- [Benchmarks](#benchmarks)
 - [Run the Frontend](#run-the-frontend)
 - [Run Tests](#run-tests)
 - [Endpoints](#endpoints)
@@ -298,6 +299,45 @@ scrape_configs:
 
 Useful questions to ask of these metrics: error rate (`status=~"5.."` over all requests), slow downstream services (the upstream histogram), clients hitting their quota (rejections), and silent rate-limiter outages (the Redis error counter), and services that are failing (`gateway_circuit_state` at 2, or a rising retry count).
 
+## Benchmarks
+
+A [Locust](https://locust.io) load test lives in `benchmarks/`. These numbers are a snapshot from one small machine, meant to show where the gateway spends its time, not to promise capacity.
+
+**Setup of the run below:** a cloud VM with 2 vCPUs (Intel Xeon, 2.1 GHz) and 8 GB RAM, Python 3.12. The load generator, gateway, demo downstream service, PostgreSQL and Redis all ran on that same machine and competed for the same two cores, which is similar to a laptop and unlike a real deployment. The gateway ran as one Uvicorn process with `LOG_LEVEL=WARNING` (INFO logging made no measurable difference: 229 vs 246 requests/s, within run-to-run noise). 32 simulated users each sent one request at a time with no pause, for 40 seconds after ramp-up, spread over 20 API keys with a raised quota. Every request was `GET /hello` on the demo service.
+
+| Scenario | Requests/s | p50 | p95 | p99 | Failures |
+|---|---|---|---|---|---|
+| Demo service directly (baseline) | 2070 | 11 ms | 17 ms | 25 ms | 0 |
+| Through the gateway, 1 worker | 241 | 120 ms | 260 ms | 360 ms | 0 |
+| Through the gateway, 2 workers | 357 | 84 ms | 150 ms | 190 ms | 0 |
+| Gateway answering `429` (key over quota) | 516 | 57 ms | 110 ms | 140 ms | 0 |
+
+Repeating the 1-worker run gave 233, 246 and 241 requests/s, so expect about plus or minus 5% between runs.
+
+**What the numbers say**
+
+- **One worker is CPU-bound.** During the run the gateway process used about 90% of one core while the demo service used about a tenth of that. A proxied request costs roughly 4 ms of gateway CPU, against 0.5 ms for the demo service itself.
+- **Where that time goes** (one 15-second `py-spy` profile, so approximate): about 40% in the HTTPX call to the downstream service, about 12% in the PostgreSQL lookup of the API key, and about 10% in Python's import machinery, called from inside HTTPX's dependency `httpcore` on every request. The rest is spread across FastAPI, the rate-limit script and logging.
+- **Latency here is mostly queueing.** With 32 users and no pauses the gateway is saturated, so each request waits behind the others (32 users / 241 requests per second is about 130 ms). The latency of a single request on an idle gateway is far lower. Do not read the p50 as the cost of one request.
+- **A rejected request is cheaper** (516 requests/s) because it does the key lookup and the Redis check but never calls the downstream service.
+- **More workers help, but not linearly:** two workers gave about 48% more throughput, with the load generator, database and Redis sharing the same two cores. Note that metrics are per process (see Known Limitations).
+
+**What this does not measure:** real network latency, a downstream service that does real work, large request bodies, runs longer than a minute, or a second machine for the load generator. It also says nothing about how many users the gateway "supports".
+
+**Run it yourself** (the stack from Quick Start must be running, and `DATABASE_URL` in `.env` must reach the database, as for the integration tests):
+
+```bash
+cd backend
+pip install -r ../benchmarks/requirements.txt
+python ../benchmarks/prepare_keys.py        # makes test users with a large quota
+cd ..
+locust -f benchmarks/locustfile.py --headless -u 32 -r 32 -t 40s --reset-stats \
+  --host http://127.0.0.1:8000 --csv benchmarks/results/gateway GatewayUser
+python benchmarks/summarize.py benchmarks/results/gateway
+```
+
+Use `DirectUser` for the baseline and `RejectedUser` for the `429` scenario. For a fair run, set `LOG_LEVEL=WARNING`, close other heavy programs, and run it twice. When finished, `python ../benchmarks/prepare_keys.py --cleanup` (from `backend`) deletes the test users and keys.
+
 ## Run the Frontend
 
 The React and Vite frontend is a development tool for trying the gateway: register and log in, generate and revoke API keys, send requests, and inspect responses. It is not part of the Compose services, so start the backend first.
@@ -372,7 +412,7 @@ python -m alembic upgrade head
 python -m pytest -q
 ```
 
-All 206 tests should pass in about 30 seconds. The timeout test waits on the 15-second `/slow` endpoint.
+All 207 tests should pass in about 30 seconds. The timeout test waits on the 15-second `/slow` endpoint.
 
 The same backend and frontend checks run on every push through GitHub Actions (`.github/workflows/ci.yml`).
 
@@ -424,6 +464,7 @@ The same backend and frontend checks run on every push through GitHub Actions (`
 - Revoked keys are kept in the database (soft delete), and there is no cleanup job.
 - No refresh tokens or password reset; access tokens simply expire after 30 minutes.
 - Circuit breaker state is per process (see Proxy routing), and retries add load to a struggling service, which is why they are few and use backoff.
+- Throughput is limited by a single Python process per worker (see [Benchmarks](#benchmarks)). The API key is looked up in PostgreSQL on every request; caching it would be faster but would delay the effect of revoking a key.
 - Metrics are kept in each process's memory and reset when it restarts. Running several worker processes would need Prometheus multiprocess mode.
 - Logs go to standard output only. Shipping them to an aggregator, and distributed tracing, are not included.
 - Designed for local development, not production use. There is no TLS termination.

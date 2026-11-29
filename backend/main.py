@@ -7,6 +7,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.requests import ClientDisconnect
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from redis.exceptions import RedisError
 from sqlalchemy import func, select, text
@@ -344,7 +345,13 @@ async def proxy_request(
             detail="Invalid path"
         )
 
-    body = await request.body()
+    try:
+        body = await request.body()
+    except ClientDisconnect:
+        # The client hung up while sending its body. Nobody is left to read a
+        # response, and it is not a gateway failure, so no error and no stack
+        # trace. 499 is the (nginx) convention for "client closed request".
+        return Response(status_code=499)
 
     headers = {
         name: value

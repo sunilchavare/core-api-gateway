@@ -114,3 +114,38 @@ def test_proxy_passes_downstream_error_status_through(mocked_client, fake_downst
 
     assert response.status_code == 404
     assert response.json() == {"detail": "nope"}
+
+
+def test_a_client_that_disconnects_mid_request_is_not_an_error(caplog):
+    # Load tools and impatient browsers close connections while the body is being
+    # read. That is the client's choice, not a gateway failure, so it must not
+    # become a 500 with a stack trace in the logs.
+    import asyncio
+
+    from starlette.requests import Request
+
+    import main
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/v1/proxy/hello/x",
+        "headers": [],
+        "query_string": b"",
+    }
+
+    from unittest.mock import patch
+
+    from app.routes import Service
+
+    services = {"hello": Service("hello", "http://downstream.test", 10.0)}
+    with patch.dict("main.SERVICES", services, clear=True), caplog.at_level("ERROR"):
+        response = asyncio.run(
+            main.proxy_request(service="hello", path="x", request=Request(scope, receive), key=None)
+        )
+
+    assert response.status_code == 499
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]

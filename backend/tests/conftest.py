@@ -5,11 +5,28 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import app.resilience as resilience
 from app.routes import Service
 from app.security import get_current_api_key
 from main import app
 
 PASSWORD = "TestPass123!"
+
+
+@pytest.fixture(autouse=True)
+def fresh_resilience_state(monkeypatch):
+    """Circuit breakers are process-wide, so each test starts with closed ones.
+
+    Backoff sleeping is skipped so retries do not slow the suite down.
+    """
+    resilience.reset_breakers()
+
+    async def no_sleep(seconds):
+        return None
+
+    monkeypatch.setattr(resilience, "backoff_sleep", no_sleep)
+    yield
+    resilience.reset_breakers()
 
 
 # ---------------------------------------------------------------------------

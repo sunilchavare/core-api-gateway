@@ -58,6 +58,13 @@ class Settings(BaseSettings):
     # A plain string is shorthand for {"url": "<string>"}.
     downstream_services: dict[str, ServiceEntry] = {}
     downstream_timeout: float = 10.0
+    # Circuit breaker: after this many failed requests in a row the service is
+    # skipped for `circuit_recovery_seconds`, then one trial request is allowed.
+    circuit_failure_threshold: int = Field(default=5, ge=1)
+    circuit_recovery_seconds: float = Field(default=30.0, gt=0)
+    # Total attempts for a GET (1 = no retries). Other methods are never retried.
+    retry_max_attempts: int = Field(default=3, ge=1, le=5)
+    retry_backoff_seconds: float = Field(default=0.1, ge=0)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     sql_echo: bool = False
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"

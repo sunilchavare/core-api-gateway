@@ -26,7 +26,8 @@ An API gateway built with FastAPI, PostgreSQL, Redis, and HTTPX. Users register,
 
 - Registration and login with JWT access tokens (bcrypt password hashing)
 - API keys shown once and stored only as SHA-256 hashes; list and revoke your own keys; at most 5 active keys per user
-- Proxying of GET, POST, PUT, PATCH, and DELETE requests to downstream services, with clear gateway errors (502, 504)
+- Proxying of GET, POST, PUT, PATCH, and DELETE requests to downstream services, with clear gateway errors (502, 503, 504)
+- Per-service circuit breakers and automatic retries of safe (GET) requests, so one failing service answers fast instead of tying up the gateway
 - Redis-backed sliding-window rate limiting per API key, with `Retry-After` on 429 responses
 - Separate liveness (`/health`) and readiness (`/health/ready`) endpoints
 - Structured JSON logs, a correlation ID on every request (forwarded to downstream services), and Prometheus metrics at `/metrics`
@@ -197,6 +198,12 @@ DOWNSTREAM_SERVICES='{"hello": "http://downstream:8001", "billing": {"url": "htt
 - The older `DOWNSTREAM_HELLO_URL` still registers a `hello` service, so existing `.env` files keep working. An explicit `hello` entry in `DOWNSTREAM_SERVICES` wins.
 - Paths containing `.` or `..` segments (including encoded `%2e%2e`) are rejected with `400`, so a client cannot climb out of a service's URL prefix. Other special characters, such as an encoded `?` or `#`, stay part of the path.
 
+#### Retries and circuit breaker
+
+- **Retries:** only `GET` requests are retried, up to `RETRY_MAX_ATTEMPTS` attempts in total (default 3), with exponential backoff and jitter. A request is retried when the connection could not be made, or the service answered `502`, `503` or `504`. `POST`, `PUT`, `PATCH` and `DELETE` are never retried, because a request that timed out may already have been processed and repeating it could do the work twice. Read timeouts are not retried for the same reason, and a plain `500` is not retried because the service is running but broken. Retries stop early if they would push the request past the service's timeout.
+- **Circuit breaker:** each service has its own breaker. After `CIRCUIT_FAILURE_THRESHOLD` failed requests in a row (default 5) it opens, and for `CIRCUIT_RECOVERY_SECONDS` (default 30) every request to that service is rejected at once with `503` and a `Retry-After` header, without calling the service. Then one trial request is let through: if it succeeds the breaker closes, if it fails the breaker opens again. A failure is a timeout, a connection or network error, or a `502`/`503`/`504` response. A request that was retried still counts once. Other services are not affected.
+- Breaker state is kept in each gateway process's memory, so it resets on restart, and several gateway instances decide separately.
+
 `GET /api/v1/services` (bearer token) lists the registered service names and timeouts, so a client can discover what it can call. Service URLs are internal and are never returned.
 
 The demo service is registered as `hello` and exposes:
@@ -218,6 +225,7 @@ Gateway error responses:
 | 409 | Username already taken, or active key limit reached |
 | 429 | Rate limit exceeded |
 | 502 | Downstream service unavailable or request failed |
+| 503 | Circuit breaker open for that service (see `Retry-After`) |
 | 504 | Downstream service timed out |
 
 ## Configuration
@@ -228,6 +236,10 @@ Gateway error responses:
 | `SECRET_KEY` | Yes | Secret used to sign JWTs |
 | `DOWNSTREAM_SERVICES` | No | JSON object registering downstream services (see [Proxy routing](#proxy-routing)) |
 | `DOWNSTREAM_TIMEOUT` | No | Default downstream timeout in seconds (default `10`) |
+| `RETRY_MAX_ATTEMPTS` | No | Total attempts for a GET, 1 to 5 (default `3`; `1` turns retries off) |
+| `RETRY_BACKOFF_SECONDS` | No | Base wait between attempts, doubled each time (default `0.1`) |
+| `CIRCUIT_FAILURE_THRESHOLD` | No | Failed requests in a row that open a breaker (default `5`) |
+| `CIRCUIT_RECOVERY_SECONDS` | No | How long a breaker stays open before a trial request (default `30`) |
 | `LOG_LEVEL` | No | `DEBUG`, `INFO` (default), `WARNING`, `ERROR` or `CRITICAL` |
 | `METRICS_TOKEN` | No | When set, `/metrics` requires `Authorization: Bearer <token>` |
 
@@ -266,6 +278,9 @@ Follow the logs with `docker compose logs -f gateway`, or filter them (`-R` and 
 | `gateway_upstream_requests_total` | counter | `service`, `outcome` | Downstream calls: `success`, `http_5xx`, `timeout`, `connect_error`, `request_error` |
 | `gateway_upstream_request_duration_seconds` | histogram | `service` | Time spent waiting for a downstream service |
 | `gateway_rate_limit_rejections_total` | counter | none | Requests rejected with 429 |
+| `gateway_upstream_retries_total` | counter | `service` | Extra attempts made after a failed call |
+| `gateway_circuit_rejections_total` | counter | `service` | Requests rejected because a breaker was open |
+| `gateway_circuit_state` | gauge | `service` | Breaker state: 0 closed, 1 half-open, 2 open |
 | `gateway_rate_limit_redis_errors_total` | counter | none | Times the limiter failed open because Redis was unavailable |
 
 The `route` label is the route template (for example `/api/v1/proxy/{service}/{path:path}`), and any path that matches no route is labeled `unmatched`. Raw paths, API keys, and usernames are never used as labels, so scanners and clients cannot create unlimited metric series.
@@ -281,7 +296,7 @@ scrape_configs:
       - targets: ["localhost:8000"]
 ```
 
-Useful questions to ask of these metrics: error rate (`status=~"5.."` over all requests), slow downstream services (the upstream histogram), clients hitting their quota (rejections), and silent rate-limiter outages (the Redis error counter).
+Useful questions to ask of these metrics: error rate (`status=~"5.."` over all requests), slow downstream services (the upstream histogram), clients hitting their quota (rejections), and silent rate-limiter outages (the Redis error counter), and services that are failing (`gateway_circuit_state` at 2, or a rising retry count).
 
 ## Run the Frontend
 
@@ -357,7 +372,7 @@ python -m alembic upgrade head
 python -m pytest -q
 ```
 
-All 151 tests should pass in about 30 seconds. The timeout test waits on the 15-second `/slow` endpoint.
+All 206 tests should pass in about 30 seconds. The timeout test waits on the 15-second `/slow` endpoint.
 
 The same backend and frontend checks run on every push through GitHub Actions (`.github/workflows/ci.yml`).
 
@@ -385,6 +400,7 @@ The same backend and frontend checks run on every push through GitHub Actions (`
 - **Safe proxying:** hop-by-hop headers and the client's `X-API-Key` and `Host` are not forwarded. Encoding and length headers are dropped from responses because HTTPX has already decoded the body.
 - **Sliding-window rate limiting:** each allowed request is stored in a Redis sorted set, scored by its timestamp. A Lua script drops entries older than the window, counts the rest, and records the new request in one atomic step, so concurrent requests cannot exceed the quota. Redis supplies the clock, so several gateway instances stay consistent. Memory per key is bounded by the quota, and idle keys expire on their own. Compared with a fixed window, this stops a client from sending a full quota just before a reset and another just after. If Redis is down the limiter fails open and logs a warning, so a Redis outage does not take the gateway down.
 - **Service registry:** downstream services are validated configuration, parsed once at startup into immutable objects. Service names become URL parts and metric labels, so they are restricted to a safe pattern, and the path is checked and re-encoded before it is joined to the service URL.
+- **Fail fast, retry carefully:** a dead service would otherwise hold every request for the full timeout, so the breaker answers immediately and gives it time to recover, with a single trial request so a recovering service is not flooded. Retries are limited to idempotent requests and to failures where the work cannot have happened, and are budgeted against the service timeout.
 - **Race-safe key limit:** the per-user key cap is enforced under a row lock, so concurrent requests cannot exceed it.
 - **Timestamps:** stored as timezone-aware UTC.
 - **Containers:** the gateway and downstream run as a non-root user with all Linux capabilities dropped. The gateway healthcheck uses the liveness endpoint, so a Redis outage does not mark it unhealthy.
@@ -407,6 +423,7 @@ The same backend and frontend checks run on every push through GitHub Actions (`
 - Services are registered through an environment variable, so adding one needs a restart. There is no dynamic registration or load balancing across several instances of one service.
 - Revoked keys are kept in the database (soft delete), and there is no cleanup job.
 - No refresh tokens or password reset; access tokens simply expire after 30 minutes.
+- Circuit breaker state is per process (see Proxy routing), and retries add load to a struggling service, which is why they are few and use backoff.
 - Metrics are kept in each process's memory and reset when it restarts. Running several worker processes would need Prometheus multiprocess mode.
 - Logs go to standard output only. Shipping them to an aggregator, and distributed tracing, are not included.
 - Designed for local development, not production use. There is no TLS termination.

@@ -15,10 +15,11 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.config import settings
 from app.database import get_db
 from app.logging_config import request_id_var, setup_logging
-from app.metrics import UPSTREAM_REQUEST_DURATION, UPSTREAM_REQUESTS
+from app.metrics import CIRCUIT_REJECTIONS, UPSTREAM_REQUEST_DURATION, UPSTREAM_REQUESTS
 from app.models import APIKey, User
 from app.observability import CORRELATION_HEADER, ObservabilityMiddleware
 from app.redis import redis_client
+from app.resilience import FAILURE_STATUSES, get_breaker, send_with_retries
 from app.routes import SERVICES, InvalidPath, build_target_url
 from app.schemas import (
     APIKeyInfo,
@@ -356,28 +357,60 @@ async def proxy_request(
     if request_id:
         headers[CORRELATION_HEADER.lower()] = request_id
 
+    breaker = get_breaker(service)
+    if not breaker.allow():
+        # The service has been failing: answer at once instead of waiting for
+        # another timeout, and give it time to recover.
+        CIRCUIT_REJECTIONS.labels(service).inc()
+        logger.warning("Circuit open, request rejected", extra={"service": service})
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+            headers={"Retry-After": str(breaker.retry_after())},
+        )
+
     started = time.perf_counter()
     outcome = "success"
+    # Each request counts once toward the breaker, however many retries it took.
+    # `reported` stays False if the request is cancelled mid-flight, so an
+    # unfinished half-open trial is released instead of blocking the service.
+    reported = False
     try:
-        response = await request.app.state.http_client.request(
+        response = await send_with_retries(
+            lambda: request.app.state.http_client.request(
+                method=request.method,
+                url=target_url,
+                params=request.query_params,
+                headers=headers,
+                content=body,
+                timeout=registered.timeout,
+            ),
             method=request.method,
-            url=target_url,
-            params=request.query_params,
-            headers=headers,
-            content=body,
-            timeout=registered.timeout,
+            service=service,
+            max_attempts=settings.retry_max_attempts,
+            budget_seconds=registered.timeout,
+            backoff_seconds=settings.retry_backoff_seconds,
         )
         if response.status_code >= 500:
             outcome = "http_5xx"
+        if response.status_code in FAILURE_STATUSES:
+            breaker.record_failure()
+        else:
+            breaker.record_success()
+        reported = True
     except httpx.TimeoutException:
         # Covers connect, read, write and pool timeouts.
         outcome = "timeout"
+        breaker.record_failure()
+        reported = True
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail="Downstream service timeout"
         )
     except httpx.ConnectError:
         outcome = "connect_error"
+        breaker.record_failure()
+        reported = True
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Downstream service unavailable"
@@ -385,11 +418,15 @@ async def proxy_request(
     except httpx.RequestError:
         # Any other network or protocol failure talking to the downstream.
         outcome = "request_error"
+        breaker.record_failure()
+        reported = True
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Downstream request failed"
         )
     finally:
+        if not reported:
+            breaker.release()
         elapsed = time.perf_counter() - started
         # `service` is a registered name here (unknown names returned 404
         # above), so it is safe to use as a metric label.

@@ -4,7 +4,7 @@ Never use a client-controlled value (a raw path, an API key, a username) as a
 label: every new value creates a new time series and memory is never released.
 """
 
-from prometheus_client import Counter, Histogram
+from prometheus_client import Counter, Gauge, Histogram
 
 # Gateway latency is mostly the downstream call, which can take up to the
 # timeout (10 s by default), so the buckets run higher than the usual defaults.
@@ -44,4 +44,22 @@ RATE_LIMIT_REJECTIONS = Counter(
 RATE_LIMIT_REDIS_ERRORS = Counter(
     "gateway_rate_limit_redis_errors_total",
     "Redis failures that made the rate limiter fail open.",
+)
+
+UPSTREAM_RETRIES = Counter(
+    "gateway_upstream_retries_total",
+    "Extra attempts made after a failed call to a downstream service.",
+    ["service"],
+)
+
+CIRCUIT_REJECTIONS = Counter(
+    "gateway_circuit_rejections_total",
+    "Requests rejected with 503 because a service's circuit breaker was open.",
+    ["service"],
+)
+
+CIRCUIT_STATE = Gauge(
+    "gateway_circuit_state",
+    "Circuit breaker state per service: 0 closed, 1 half-open, 2 open.",
+    ["service"],
 )

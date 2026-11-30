@@ -25,7 +25,7 @@ An API gateway built with FastAPI, PostgreSQL, Redis, and HTTPX. Users register,
 
 ## Features
 
-- Registration and login with JWT access tokens (bcrypt password hashing)
+- Registration and login with short-lived JWT access tokens and revocable, rotating refresh tokens (bcrypt password hashing)
 - API keys shown once and stored only as SHA-256 hashes; list and revoke your own keys; at most 5 active keys per user
 - Proxying of GET, POST, PUT, PATCH, and DELETE requests to downstream services, with clear gateway errors (502, 503, 504)
 - Per-service circuit breakers and automatic retries of safe (GET) requests, so one failing service answers fast instead of tying up the gateway
@@ -140,7 +140,31 @@ curl -X POST http://localhost:8000/api/v1/auth/login \
   -d '{"username": "demo_user", "password": "ChangeMe123!"}'
 ```
 
-The response contains an `access_token` that expires after 30 minutes.
+The response contains an `access_token`, which expires after 30 minutes, and a `refresh_token`, which lasts 7 days (`REFRESH_TOKEN_DAYS`).
+
+#### Staying logged in: refresh and logout
+
+When the access token expires, exchange the refresh token for a new pair instead of logging in again:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/auth/refresh \
+  -H "Content-Type: application/json" \
+  -d '{"refresh_token": "YOUR_REFRESH_TOKEN"}'
+```
+
+The response has a new `access_token` and a new `refresh_token`. **The refresh token you sent stops working**, so always store the new one. A wrong, expired or already-used token returns `401 Invalid refresh token`, with the same message for every reason.
+
+If a refresh token that was already used is presented again, the gateway assumes a copy was stolen or the client is out of sync, and ends that whole login session: its newest token stops working too. Your other logins (another device, say) are not affected.
+
+To log out, revoke the session:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/auth/logout \
+  -H "Content-Type: application/json" \
+  -d '{"refresh_token": "YOUR_REFRESH_TOKEN"}'
+```
+
+This always returns `204`, even for an unknown token. Access tokens that were already issued keep working until they expire (at most 30 minutes), because they are stateless.
 
 ### 3. Generate an API key
 
@@ -235,6 +259,7 @@ Gateway error responses:
 |---|---|---|
 | `POSTGRES_PASSWORD` | Yes | Password for the `coreapi` database user |
 | `SECRET_KEY` | Yes | Secret used to sign JWTs |
+| `REFRESH_TOKEN_DAYS` | No | How long a login session lasts without being used, 1 to 90 (default `7`) |
 | `DOWNSTREAM_SERVICES` | No | JSON object registering downstream services (see [Proxy routing](#proxy-routing)) |
 | `DOWNSTREAM_TIMEOUT` | No | Default downstream timeout in seconds (default `10`) |
 | `RETRY_MAX_ATTEMPTS` | No | Total attempts for a GET, 1 to 5 (default `3`; `1` turns retries off) |
@@ -282,6 +307,7 @@ Follow the logs with `docker compose logs -f gateway`, or filter them (`-R` and 
 | `gateway_upstream_retries_total` | counter | `service` | Extra attempts made after a failed call |
 | `gateway_circuit_rejections_total` | counter | `service` | Requests rejected because a breaker was open |
 | `gateway_circuit_state` | gauge | `service` | Breaker state: 0 closed, 1 half-open, 2 open |
+| `gateway_refresh_token_reuse_total` | counter | none | Already-used refresh tokens presented again (each ends a session) |
 | `gateway_rate_limit_redis_errors_total` | counter | none | Times the limiter failed open because Redis was unavailable |
 
 The `route` label is the route template (for example `/api/v1/proxy/{service}/{path:path}`), and any path that matches no route is labeled `unmatched`. Raw paths, API keys, and usernames are never used as labels, so scanners and clients cannot create unlimited metric series.
@@ -412,7 +438,7 @@ python -m alembic upgrade head
 python -m pytest -q
 ```
 
-All 207 tests should pass in about 30 seconds. The timeout test waits on the 15-second `/slow` endpoint.
+All 235 tests should pass in about 30 seconds. The timeout test waits on the 15-second `/slow` endpoint.
 
 The same backend and frontend checks run on every push through GitHub Actions (`.github/workflows/ci.yml`).
 
@@ -424,7 +450,9 @@ The same backend and frontend checks run on every push through GitHub Actions (`
 | GET | `/health/ready` | None | Readiness check (PostgreSQL and Redis) |
 | GET | `/metrics` | Optional bearer token | Prometheus metrics (token required when `METRICS_TOKEN` is set) |
 | POST | `/api/v1/auth/register` | None | Register a user |
-| POST | `/api/v1/auth/login` | None | Log in and receive a JWT |
+| POST | `/api/v1/auth/login` | None | Log in and receive an access token and a refresh token |
+| POST | `/api/v1/auth/refresh` | Refresh token | Exchange a refresh token for a new access token and refresh token |
+| POST | `/api/v1/auth/logout` | Refresh token | Revoke a login session |
 | GET | `/api/v1/auth/me` | Bearer token | Get the current user |
 | POST | `/api/v1/keys/generate` | Bearer token | Generate an API key |
 | GET | `/api/v1/keys` | Bearer token | List your API keys |
@@ -441,6 +469,7 @@ The same backend and frontend checks run on every push through GitHub Actions (`
 - **Sliding-window rate limiting:** each allowed request is stored in a Redis sorted set, scored by its timestamp. A Lua script drops entries older than the window, counts the rest, and records the new request in one atomic step, so concurrent requests cannot exceed the quota. Redis supplies the clock, so several gateway instances stay consistent. Memory per key is bounded by the quota, and idle keys expire on their own. Compared with a fixed window, this stops a client from sending a full quota just before a reset and another just after. If Redis is down the limiter fails open and logs a warning, so a Redis outage does not take the gateway down.
 - **Service registry:** downstream services are validated configuration, parsed once at startup into immutable objects. Service names become URL parts and metric labels, so they are restricted to a safe pattern, and the path is checked and re-encoded before it is joined to the service URL.
 - **Fail fast, retry carefully:** a dead service would otherwise hold every request for the full timeout, so the breaker answers immediately and gives it time to recover, with a single trial request so a recovering service is not flooded. Retries are limited to idempotent requests and to failures where the work cannot have happened, and are budgeted against the service timeout.
+- **Refresh token rotation:** a refresh token is a random secret stored only as a SHA-256 hash, so a database leak does not leak sessions. Each use retires the token and issues the next one in the same session. A retired token presented again revokes the whole session, which limits what a stolen copy can do. The token row is locked while it is checked, so two simultaneous requests with one token cannot both succeed (the second is treated as a replay, which also means a client that sends the same refresh twice at once will be logged out). Expired tokens of a user are deleted when that user logs in.
 - **Race-safe key limit:** the per-user key cap is enforced under a row lock, so concurrent requests cannot exceed it.
 - **Timestamps:** stored as timezone-aware UTC.
 - **Containers:** the gateway and downstream run as a non-root user with all Linux capabilities dropped. The gateway healthcheck uses the liveness endpoint, so a Redis outage does not mark it unhealthy.
@@ -462,12 +491,13 @@ The same backend and frontend checks run on every push through GitHub Actions (`
 - Rate limiting stores one entry per allowed request, which suits quotas in the tens or hundreds per window. Very large quotas would need a counter-based approach such as a token bucket.
 - Services are registered through an environment variable, so adding one needs a restart. There is no dynamic registration or load balancing across several instances of one service.
 - Revoked keys are kept in the database (soft delete), and there is no cleanup job.
-- No refresh tokens or password reset; access tokens simply expire after 30 minutes.
+- No password reset (it would need email delivery). Access tokens cannot be revoked: after logout they stay valid for up to 30 minutes. A session lasts 7 days from its last refresh, with no absolute maximum.
+- The bundled frontend does not use refresh tokens yet: it holds the access token in memory and asks you to log in again after 30 minutes.
 - Circuit breaker state is per process (see Proxy routing), and retries add load to a struggling service, which is why they are few and use backoff.
 - Throughput is limited by a single Python process per worker (see [Benchmarks](#benchmarks)). The API key is looked up in PostgreSQL on every request; caching it would be faster but would delay the effect of revoking a key.
 - Metrics are kept in each process's memory and reset when it restarts. Running several worker processes would need Prometheus multiprocess mode.
 - Logs go to standard output only. Shipping them to an aggregator, and distributed tracing, are not included.
-- Designed for local development, not production use. There is no TLS termination.
+- Designed for local development, not production use. The gateway speaks plain HTTP. In a real deployment, TLS would be terminated by a reverse proxy or load balancer in front of it (Caddy, nginx, a cloud load balancer); none is included here.
 
 ## License
 

@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     # Total attempts for a GET (1 = no retries). Other methods are never retried.
     retry_max_attempts: int = Field(default=3, ge=1, le=5)
     retry_backoff_seconds: float = Field(default=0.1, ge=0)
+    # How long a refresh token (a login session) stays valid, in days. Every
+    # refresh issues a new token, so an active session keeps going.
+    refresh_token_days: int = Field(default=7, ge=1, le=90)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     sql_echo: bool = False
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"

@@ -28,3 +28,22 @@ def test_defaults(monkeypatch):
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
+
+
+def _settings(monkeypatch, **env):
+    monkeypatch.setenv("SECRET_KEY", "x")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@h/db")
+    monkeypatch.delenv("REFRESH_TOKEN_DAYS", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    return Settings(_env_file=None)
+
+
+def test_refresh_token_lifetime_defaults_to_seven_days(monkeypatch):
+    assert _settings(monkeypatch).refresh_token_days == 7
+
+
+@pytest.mark.parametrize("days", ["0", "91", "-1"])
+def test_invalid_refresh_token_lifetimes_are_rejected(monkeypatch, days):
+    with pytest.raises(ValidationError):
+        _settings(monkeypatch, REFRESH_TOKEN_DAYS=days)

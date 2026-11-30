@@ -31,6 +31,17 @@ class AuthResponse(BaseModel):
     message: str
     username: str
     access_token: str
+    refresh_token: str
+
+
+class RefreshRequest(BaseModel):
+    # Refresh tokens are 43 characters; the cap only stops oversized input.
+    refresh_token: str = Field(min_length=1, max_length=512)
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    refresh_token: str
 
 
 class APIKeyResponse(BaseModel):

@@ -20,14 +20,17 @@ from app.metrics import CIRCUIT_REJECTIONS, UPSTREAM_REQUEST_DURATION, UPSTREAM_
 from app.models import APIKey, User
 from app.observability import CORRELATION_HEADER, ObservabilityMiddleware
 from app.redis import redis_client
+from app.refresh_tokens import InvalidRefreshToken, end_session, rotate, start_session
 from app.resilience import FAILURE_STATUSES, get_breaker, send_with_retries
 from app.routes import SERVICES, InvalidPath, build_target_url
 from app.schemas import (
     APIKeyInfo,
     APIKeyResponse,
     AuthResponse,
+    RefreshRequest,
     RegisterResponse,
     ServiceInfo,
+    TokenResponse,
     UserLoginRequest,
     UserRegisterRequest,
 )
@@ -213,8 +216,39 @@ async def login_user(
     return AuthResponse(
         message="Login Successful",
         username=payload.username,
-        access_token=access_token
+        access_token=access_token,
+        refresh_token=await start_session(db, user.id),
     )
+
+
+@app.post("/api/v1/auth/refresh", response_model=TokenResponse)
+async def refresh_tokens(payload: RefreshRequest, db=Depends(get_db)):
+    """Exchange a refresh token for a new access token and a new refresh token.
+
+    The refresh token you send stops working; use the new one next time.
+    """
+    try:
+        user_id, new_refresh_token = await rotate(db, payload.refresh_token)
+    except InvalidRefreshToken:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid refresh token"
+        )
+    return TokenResponse(
+        access_token=create_access_token({"sub": str(user_id)}),
+        refresh_token=new_refresh_token,
+    )
+
+
+@app.post("/api/v1/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(payload: RefreshRequest, db=Depends(get_db)):
+    """End the login session a refresh token belongs to.
+
+    Always answers 204, so it cannot be used to test whether a token exists.
+    Access tokens already issued stay valid until they expire (30 minutes).
+    """
+    await end_session(db, payload.refresh_token)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.post("/api/v1/keys/generate", response_model=APIKeyResponse)

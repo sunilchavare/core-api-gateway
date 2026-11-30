@@ -63,3 +63,8 @@ CIRCUIT_STATE = Gauge(
     "Circuit breaker state per service: 0 closed, 1 half-open, 2 open.",
     ["service"],
 )
+
+REFRESH_TOKEN_REUSE = Counter(
+    "gateway_refresh_token_reuse_total",
+    "Retired refresh tokens that were presented again (each one ends a login session).",
+)

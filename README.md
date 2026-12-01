@@ -4,7 +4,7 @@
 
 An API gateway built with FastAPI, PostgreSQL, Redis, and HTTPX. Users register, create API keys, and send requests through the gateway to downstream services. The gateway checks each key, rate-limits it, and forwards the request.
 
-> **Status:** a backend learning and portfolio project, tested locally with Docker Compose and in CI. It is not a production-hardened deployment. See [Known Limitations](#known-limitations).
+> **Status:** a backend learning and portfolio project, tested locally with Docker Compose and in CI. It is not a production-hardened deployment. See [Known Limitations](#known-limitations) and the [changelog](CHANGELOG.md).
 
 ## Table of Contents
 

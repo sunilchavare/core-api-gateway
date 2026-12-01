@@ -9,6 +9,7 @@ An API gateway built with FastAPI, PostgreSQL, Redis, and HTTPX. Users register,
 ## Table of Contents
 
 - [Features](#features)
+- [Screenshots](#screenshots)
 - [How It Works](#how-it-works)
 - [Quick Start](#quick-start)
 - [Using the API](#using-the-api)
@@ -37,19 +38,74 @@ An API gateway built with FastAPI, PostgreSQL, Redis, and HTTPX. Users register,
 - Pytest suite (unit and integration) and a GitHub Actions pipeline that runs the backend tests and frontend lint and build
 - React and Vite request-builder frontend for trying the gateway
 
+## Screenshots
+
+The bundled React frontend, running against a local gateway. API keys are masked by default.
+
+| Account and keys | Request builder |
+|---|---|
+| ![Account and keys screen: signed in, a new API key shown once and masked](docs/images/account-and-keys.png) | ![Request builder after a request through the gateway returned HTTP 200](docs/images/request-builder.png) |
+
 ## How It Works
 
-```
-Client ──► Gateway (:8000) ──► Downstream service (:8001, internal)
-              │   │
-              │   └──► Redis      (rate-limit windows)
-              └──────► PostgreSQL (users and API keys)
+```mermaid
+flowchart LR
+    client(["Client or React UI"]) -- "HTTP + X-API-Key" --> obs
+
+    subgraph gw ["Gateway (FastAPI, port 8000)"]
+        direction TB
+        obs["Correlation ID,<br/>JSON logs, metrics"] --> auth["API key check"]
+        auth --> rl["Rate limit"]
+        rl --> cb["Circuit breaker"]
+        cb --> px["Proxy, with retries<br/>for GET"]
+    end
+
+    auth -- "key hash lookup" --> pg[("PostgreSQL<br/>users, keys, sessions")]
+    rl -- "sliding window<br/>(Lua script)" --> rd[("Redis")]
+    px -- "HTTPX" --> s1["hello service"]
+    px -- "HTTPX" --> s2["other registered services"]
+    prom(["Prometheus"]) -. "scrape /metrics" .-> obs
 ```
 
-1. A user registers and logs in to receive a JWT.
-2. The user uses the JWT to generate an API key.
+1. A user registers and logs in to receive a short-lived access token (JWT) and a refresh token.
+2. The user uses the access token to generate an API key.
 3. Clients send the key in the `X-API-Key` header on proxy requests.
-4. For each proxy request the gateway validates the key, applies the rate limit, strips sensitive and hop-by-hop headers, and forwards the request to the downstream service over a shared connection pool.
+4. For each proxy request the gateway validates the key, applies the rate limit, checks the service's circuit breaker, strips sensitive and hop-by-hop headers, and forwards the request to the registered downstream service over a shared connection pool.
+
+What happens to one proxied request, including where each error response comes from:
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant G as Gateway
+    participant P as PostgreSQL
+    participant R as Redis
+    participant S as Downstream service
+
+    C->>G: GET /api/v1/proxy/{service}/{path} with X-API-Key
+    G->>G: assign a correlation ID
+    G->>P: look up the key by its SHA-256 hash
+    alt unknown or revoked key
+        G-->>C: 401
+    end
+    G->>R: sliding-window check (one atomic Lua script)
+    alt over the quota
+        G-->>C: 429 with Retry-After
+    end
+    G->>G: is the service registered and the path safe?
+    alt unknown service or unsafe path
+        G-->>C: 404 or 400
+    end
+    alt circuit breaker open
+        G-->>C: 503 with Retry-After
+    end
+    G->>S: forward the request with X-Correlation-ID
+    alt GET could not connect, or got 502, 503 or 504
+        G->>S: retry with backoff, up to 3 attempts in total
+    end
+    S-->>G: response
+    G-->>C: response with X-Correlation-ID
+```
 
 ## Quick Start
 

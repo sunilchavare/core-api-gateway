@@ -29,3 +29,9 @@ frontend/dist/
 
 # Local Compose overrides
 docker-compose.override.yml
+
+# Local tools
+dump.rdb
+.vscode/
+.idea/
+*.log

@@ -374,11 +374,12 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173. On the **Account & keys** screen, register, log in, and generate a key. The new key is shown once and loaded into the **Request builder**, where you can send a request. Your login token and keys are held in memory only, so refreshing the page logs you out. To point it at a different gateway URL, copy `frontend/.env.example` to `frontend/.env.local` and set `VITE_API_BASE`.
+Open http://localhost:5173. On the **Account & keys** screen, register, log in, and generate a key. The new key is shown once and loaded into the **Request builder**, where you can send a request. Your login tokens and keys are held in memory only, so refreshing the page logs you out. While you are signed in, the page renews the 30-minute access token by itself using the refresh token, and **Log out** also revokes the session on the gateway. To point it at a different gateway URL, copy `frontend/.env.example` to `frontend/.env.local` and set `VITE_API_BASE`.
 
 ```bash
 npm run lint
 npm run build
+node --test "src/**/*.test.js"   # token-renewal logic; needs Node 22, no extra packages
 ```
 
 ## Run Tests
@@ -492,7 +493,6 @@ The same backend and frontend checks run on every push through GitHub Actions (`
 - Services are registered through an environment variable, so adding one needs a restart. There is no dynamic registration or load balancing across several instances of one service.
 - Revoked keys are kept in the database (soft delete), and there is no cleanup job.
 - No password reset (it would need email delivery). Access tokens cannot be revoked: after logout they stay valid for up to 30 minutes. A session lasts 7 days from its last refresh, with no absolute maximum.
-- The bundled frontend does not use refresh tokens yet: it holds the access token in memory and asks you to log in again after 30 minutes.
 - Circuit breaker state is per process (see Proxy routing), and retries add load to a struggling service, which is why they are few and use backoff.
 - Throughput is limited by a single Python process per worker (see [Benchmarks](#benchmarks)). The API key is looked up in PostgreSQL on every request; caching it would be faster but would delay the effect of revoking a key.
 - Metrics are kept in each process's memory and reset when it restarts. Running several worker processes would need Prometheus multiprocess mode.

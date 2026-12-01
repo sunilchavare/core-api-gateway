@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+
+import { callApi, createAuthClient } from './authClient.js'
 
 function describeError(data, status) {
   if (data && typeof data.detail === 'string') {
@@ -13,33 +15,6 @@ function describeError(data, status) {
   }
 
   return `Request failed (HTTP ${status})`
-}
-
-async function callApi(apiBase, path, { method = 'GET', token, body } = {}) {
-  const headers = {}
-
-  if (token) {
-    headers.Authorization = `Bearer ${token}`
-  }
-
-  if (body !== undefined) {
-    headers['Content-Type'] = 'application/json'
-  }
-
-  const res = await fetch(`${apiBase}${path}`, {
-    method,
-    headers,
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  })
-
-  const text = await res.text()
-
-  try {
-    return { ok: res.ok, status: res.status, data: text ? JSON.parse(text) : null }
-  } catch {
-    // Not JSON (for example a plain-text 500 page): report the status only.
-    return { ok: res.ok, status: res.status, data: null }
-  }
 }
 
 const NETWORK_ERROR = 'Cannot reach the gateway. Check that it is running and CORS allows this page.'
@@ -57,17 +32,32 @@ function Account({ apiBase, session, setSession, onUseKey }) {
   const [copied, setCopied] = useState(false)
   const [revealed, setRevealed] = useState(false)
 
-  const token = session?.token
+  // The client keeps the session and renews the access token with the refresh
+  // token when it expires, then reports the new tokens through setSession.
+  const client = useMemo(
+    () => createAuthClient({ apiBase, onSessionChange: setSession }),
+    [apiBase, setSession],
+  )
+
+  const clearSession = useCallback(() => {
+    client.setSession(null)
+    setSession(null)
+  }, [client, setSession])
+
+  // Only whether someone is signed in, not the token itself: a renewed token
+  // must not reload the key list.
+  const signedIn = Boolean(session)
 
   // Load the signed-in user's keys. Reruns after a key is created or revoked.
   useEffect(() => {
-    if (!token) {
+    if (!signedIn) {
       return undefined
     }
 
     let cancelled = false
 
-    callApi(apiBase, '/api/v1/keys', { token })
+    client
+      .authedCall('/api/v1/keys')
       .then((result) => {
         if (cancelled) {
           return
@@ -76,7 +66,7 @@ function Account({ apiBase, session, setSession, onUseKey }) {
         if (result.ok) {
           setKeys(result.data)
         } else if (result.status === 401) {
-          setSession(null)
+          clearSession()
           setNotice({ type: 'error', text: 'Your session expired. Log in again.' })
         } else {
           setNotice({ type: 'error', text: describeError(result.data, result.status) })
@@ -91,7 +81,7 @@ function Account({ apiBase, session, setSession, onUseKey }) {
     return () => {
       cancelled = true
     }
-  }, [apiBase, token, reloadCount, setSession])
+  }, [client, signedIn, reloadCount, clearSession])
 
   function reloadKeys() {
     setReloadCount((count) => count + 1)
@@ -125,7 +115,13 @@ function Account({ apiBase, session, setSession, onUseKey }) {
         setMode('login')
         setNotice({ type: 'success', text: 'Account created. Log in to continue.' })
       } else {
-        setSession({ token: result.data.access_token, username: result.data.username })
+        const next = {
+          token: result.data.access_token,
+          refreshToken: result.data.refresh_token,
+          username: result.data.username,
+        }
+        client.setSession(next)
+        setSession(next)
         setKeys(null)
         setNewKey(null)
       }
@@ -143,9 +139,8 @@ function Account({ apiBase, session, setSession, onUseKey }) {
     setRevealed(false)
 
     try {
-      const result = await callApi(apiBase, '/api/v1/keys/generate', {
+      const result = await client.authedCall('/api/v1/keys/generate', {
         method: 'POST',
-        token,
       })
 
       if (result.ok) {
@@ -153,7 +148,7 @@ function Account({ apiBase, session, setSession, onUseKey }) {
         onUseKey(result.data.api_key)
         reloadKeys()
       } else if (result.status === 401) {
-        setSession(null)
+        clearSession()
         setNotice({ type: 'error', text: 'Your session expired. Log in again.' })
       } else {
         setNotice({ type: 'error', text: describeError(result.data, result.status) })
@@ -170,15 +165,14 @@ function Account({ apiBase, session, setSession, onUseKey }) {
     setNotice(null)
 
     try {
-      const result = await callApi(apiBase, `/api/v1/keys/${id}`, {
+      const result = await client.authedCall(`/api/v1/keys/${id}`, {
         method: 'DELETE',
-        token,
       })
 
       if (result.ok) {
         reloadKeys()
       } else if (result.status === 401) {
-        setSession(null)
+        clearSession()
         setNotice({ type: 'error', text: 'Your session expired. Log in again.' })
       } else {
         setNotice({ type: 'error', text: describeError(result.data, result.status) })
@@ -199,8 +193,12 @@ function Account({ apiBase, session, setSession, onUseKey }) {
     }
   }
 
-  function handleLogout() {
-    setSession(null)
+  async function handleLogout() {
+    setBusy(true)
+    // Revokes the refresh token on the gateway; never throws.
+    await client.logout()
+    setBusy(false)
+    clearSession()
     setKeys(null)
     setNewKey(null)
     setNotice(null)

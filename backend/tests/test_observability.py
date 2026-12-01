@@ -6,6 +6,7 @@ import re
 import fakeredis.aioredis
 import httpx
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 
@@ -212,12 +213,17 @@ def test_unhandled_errors_are_logged_with_the_request_id_and_counted(
         response = crashing_client.get("/api/v1/proxy/hello/hello", headers=API_KEY)
 
     assert response.status_code == 500
-    errors = [r for r in caplog.records if r.name == "gateway.access" and r.levelno >= logging.ERROR]
+    errors = [
+        r for r in caplog.records if r.name == "gateway.access" and r.levelno >= logging.ERROR
+    ]
     assert errors and errors[0].exc_info is not None
-    assert sample(
-        "gateway_http_requests_total",
-        {"method": "GET", "route": "/api/v1/proxy/{service}/{path:path}", "status": "500"},
-    ) == before + 1
+    assert (
+        sample(
+            "gateway_http_requests_total",
+            {"method": "GET", "route": "/api/v1/proxy/{service}/{path:path}", "status": "500"},
+        )
+        == before + 1
+    )
 
 
 def make_record(text="hello", level=logging.INFO, exc_info=None, extra=None):
@@ -264,7 +270,11 @@ def test_json_formatter_includes_exceptions_in_the_same_line():
 
 
 def test_extra_fields_cannot_overwrite_core_fields():
-    data = json.loads(JsonFormatter().format(make_record("real message", extra={"level": "FAKE", "message": "spoofed"})))
+    data = json.loads(
+        JsonFormatter().format(
+            make_record("real message", extra={"level": "FAKE", "message": "spoofed"})
+        )
+    )
 
     assert data["level"] == "INFO"
     assert data["message"] == "real message"
@@ -356,9 +366,10 @@ def test_successful_upstream_calls_are_counted_and_timed(mocked_client, fake_dow
     mocked_client.get("/api/v1/proxy/hello/hello", headers=API_KEY)
 
     assert sample("gateway_upstream_requests_total", upstream("success")) == before + 1
-    assert sample(
-        "gateway_upstream_request_duration_seconds_count", {"service": "hello"}
-    ) == before_timed + 1
+    assert (
+        sample("gateway_upstream_request_duration_seconds_count", {"service": "hello"})
+        == before_timed + 1
+    )
 
 
 def test_upstream_server_errors_are_counted_separately(mocked_client, fake_downstream):
@@ -439,7 +450,7 @@ def test_rate_limit_rejections_are_counted(monkeypatch):
     monkeypatch.setattr(security, "check_rate_limit", blocked)
     before = sample("gateway_rate_limit_rejections_total")
 
-    with pytest.raises(Exception):
+    with pytest.raises(HTTPException):
         asyncio.run(security.get_current_api_key(api_key="k", db=FakeDb()))
 
     assert sample("gateway_rate_limit_rejections_total") == before + 1

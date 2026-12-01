@@ -353,9 +353,7 @@ def test_a_post_is_sent_once_and_the_failure_is_passed_through(mocked_client, fl
     assert len(calls) == 1
 
 
-def test_a_get_to_a_dead_service_is_attempted_three_times_then_fails_with_502(
-    mocked_client, flaky
-):
+def test_a_get_to_a_dead_service_is_attempted_three_times_then_fails_with_502(mocked_client, flaky):
     calls = flaky(httpx.ConnectError("refused"))
 
     response = mocked_client.get("/api/v1/proxy/hello/x", headers=API_KEY)
@@ -365,9 +363,7 @@ def test_a_get_to_a_dead_service_is_attempted_three_times_then_fails_with_502(
     assert len(calls) == 3
 
 
-def test_retries_do_not_change_what_is_counted_as_one_upstream_request(
-    mocked_client, flaky
-):
+def test_retries_do_not_change_what_is_counted_as_one_upstream_request(mocked_client, flaky):
     labels = {"service": "hello", "outcome": "success"}
     before = sample("gateway_upstream_requests_total", labels)
     flaky(503, 200)
@@ -378,9 +374,7 @@ def test_retries_do_not_change_what_is_counted_as_one_upstream_request(
 
 
 def fail_requests(client, count, method="get"):
-    return [
-        getattr(client, method)("/api/v1/proxy/hello/x", headers=API_KEY) for _ in range(count)
-    ]
+    return [getattr(client, method)("/api/v1/proxy/hello/x", headers=API_KEY) for _ in range(count)]
 
 
 def test_the_breaker_opens_after_repeated_failures_and_stops_calling_the_service(
@@ -409,17 +403,16 @@ def test_retries_inside_one_request_count_as_a_single_failure(mocked_client, fla
     assert resilience.get_breaker("hello").state == "closed"
 
 
-def test_an_open_breaker_rejects_every_method_without_calling_the_service(
-    mocked_client, flaky
-):
+def test_an_open_breaker_rejects_every_method_without_calling_the_service(mocked_client, flaky):
     calls = flaky(httpx.ConnectError("refused"))
     fail_requests(mocked_client, resilience.get_breaker("hello").failure_threshold)
     calls_before = len(calls)
 
     for method in ("post", "put", "patch", "delete"):
-        assert getattr(mocked_client, method)(
-            "/api/v1/proxy/hello/x", headers=API_KEY
-        ).status_code == 503
+        assert (
+            getattr(mocked_client, method)("/api/v1/proxy/hello/x", headers=API_KEY).status_code
+            == 503
+        )
 
     assert len(calls) == calls_before
 

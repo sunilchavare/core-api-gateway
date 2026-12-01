@@ -2,6 +2,7 @@
 
 Start the stack first: docker compose up -d
 """
+
 import uuid
 from unittest.mock import patch
 
@@ -23,9 +24,7 @@ def test_health(client):
 
 
 def test_invalid_api_key_is_rejected(client):
-    response = client.get(
-        "/api/v1/proxy/unknown/hello", headers={"X-API-Key": "invalid-key"}
-    )
+    response = client.get("/api/v1/proxy/unknown/hello", headers={"X-API-Key": "invalid-key"})
 
     assert response.status_code == 401
 
@@ -48,9 +47,7 @@ def test_register_response(client):
 def test_login_returns_an_access_token(client, register_user):
     username, password = register_user()
 
-    response = client.post(
-        "/api/v1/auth/login", json={"username": username, "password": password}
-    )
+    response = client.post("/api/v1/auth/login", json={"username": username, "password": password})
 
     assert response.status_code == 200
     assert response.json()["access_token"]
@@ -83,20 +80,20 @@ def test_generated_key_is_active(client, new_access_token):
 
 
 def test_proxy_reaches_the_real_downstream(client, api_key):
-    with patch.dict("main.SERVICES", {"hello": Service("hello", REAL_DOWNSTREAM, settings.downstream_timeout)}):
-        response = client.get(
-            "/api/v1/proxy/hello/hello", headers={"X-API-Key": api_key}
-        )
+    with patch.dict(
+        "main.SERVICES", {"hello": Service("hello", REAL_DOWNSTREAM, settings.downstream_timeout)}
+    ):
+        response = client.get("/api/v1/proxy/hello/hello", headers={"X-API-Key": api_key})
 
     assert response.status_code == 200
     assert response.json() == {"message": "Hello, world!"}
 
 
 def test_proxy_timeout(client, api_key):
-    with patch.dict("main.SERVICES", {"hello": Service("hello", REAL_DOWNSTREAM, settings.downstream_timeout)}):
-        response = client.get(
-            "/api/v1/proxy/hello/slow", headers={"X-API-Key": api_key}
-        )
+    with patch.dict(
+        "main.SERVICES", {"hello": Service("hello", REAL_DOWNSTREAM, settings.downstream_timeout)}
+    ):
+        response = client.get("/api/v1/proxy/hello/slow", headers={"X-API-Key": api_key})
 
     assert response.status_code == 504
     assert response.json()["detail"] == "Downstream service timeout"
@@ -104,9 +101,7 @@ def test_proxy_timeout(client, api_key):
 
 def test_proxy_downstream_unavailable(client, api_key):
     with patch.dict("main.SERVICES", {"hello": Service("hello", "http://127.0.0.1:9999", 3.0)}):
-        response = client.get(
-            "/api/v1/proxy/hello/hello", headers={"X-API-Key": api_key}
-        )
+        response = client.get("/api/v1/proxy/hello/hello", headers={"X-API-Key": api_key})
 
     assert response.status_code == 502
     assert response.json()["detail"] == "Downstream service unavailable"

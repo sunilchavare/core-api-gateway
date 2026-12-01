@@ -84,9 +84,7 @@ def test_cannot_revoke_someone_elses_key(client, new_access_token):
     response = client.delete(f"/api/v1/keys/{created['id']}", headers=bearer(other))
 
     assert response.status_code == 404
-    still_works = client.get(
-        "/api/v1/test-api-key", headers={"X-API-Key": created["api_key"]}
-    )
+    still_works = client.get("/api/v1/test-api-key", headers={"X-API-Key": created["api_key"]})
     assert still_works.status_code == 200
 
 

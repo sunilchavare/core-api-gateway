@@ -7,11 +7,11 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from starlette.requests import ClientDisconnect
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from redis.exceptions import RedisError
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from starlette.requests import ClientDisconnect
 
 from app.config import settings
 from app.database import get_db
@@ -130,9 +130,7 @@ async def check_ready(db=Depends(get_db)):
 
     ready = all(value == "ok" for value in checks.values())
     return JSONResponse(
-        status_code=(
-            status.HTTP_200_OK if ready else status.HTTP_503_SERVICE_UNAVAILABLE
-        ),
+        status_code=(status.HTTP_200_OK if ready else status.HTTP_503_SERVICE_UNAVAILABLE),
         content={"status": "ok" if ready else "unavailable", **checks},
     )
 
@@ -154,24 +152,17 @@ async def metrics(request: Request):
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
-@app.post("/api/v1/auth/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
-async def register_user(
-    payload: UserRegisterRequest,
-    db=Depends(get_db)
-):
-    result = await db.execute(
-        select(User).where(User.username == payload.username)
-    )
+@app.post(
+    "/api/v1/auth/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED
+)
+async def register_user(payload: UserRegisterRequest, db=Depends(get_db)):
+    result = await db.execute(select(User).where(User.username == payload.username))
     if result.scalar_one_or_none():
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Username already registered"
+            status_code=status.HTTP_409_CONFLICT, detail="Username already registered"
         )
 
-    user = User(
-        username=payload.username,
-        hashed_password=hash_password(payload.password)
-    )
+    user = User(username=payload.username, hashed_password=hash_password(payload.password))
     db.add(user)
     try:
         await db.commit()
@@ -180,9 +171,8 @@ async def register_user(
         # check above and this commit; the unique constraint caught it.
         await db.rollback()
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Username already registered"
-        )
+            status_code=status.HTTP_409_CONFLICT, detail="Username already registered"
+        ) from None
 
     return {
         "message": "User successfully registered",
@@ -191,13 +181,8 @@ async def register_user(
 
 
 @app.post("/api/v1/auth/login", response_model=AuthResponse, status_code=status.HTTP_200_OK)
-async def login_user(
-    payload: UserLoginRequest,
-    db=Depends(get_db)
-):
-    result = await db.execute(
-        select(User).where(User.username == payload.username)
-    )
+async def login_user(payload: UserLoginRequest, db=Depends(get_db)):
+    result = await db.execute(select(User).where(User.username == payload.username))
     user = result.scalar_one_or_none()
 
     hash_to_check = user.hashed_password if user else DUMMY_PASSWORD_HASH
@@ -205,13 +190,10 @@ async def login_user(
 
     if user is None or not password_ok:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username or password"
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password"
         )
 
-    access_token = create_access_token(
-        {"sub": str(user.id)}
-    )
+    access_token = create_access_token({"sub": str(user.id)})
 
     return AuthResponse(
         message="Login Successful",
@@ -231,9 +213,8 @@ async def refresh_tokens(payload: RefreshRequest, db=Depends(get_db)):
         user_id, new_refresh_token = await rotate(db, payload.refresh_token)
     except InvalidRefreshToken:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid refresh token"
-        )
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
+        ) from None
     return TokenResponse(
         access_token=create_access_token({"sub": str(user_id)}),
         refresh_token=new_refresh_token,
@@ -252,15 +233,10 @@ async def logout(payload: RefreshRequest, db=Depends(get_db)):
 
 
 @app.post("/api/v1/keys/generate", response_model=APIKeyResponse)
-async def generate_api_key(
-    current_user: User = Depends(get_current_user),
-    db=Depends(get_db)
-):
+async def generate_api_key(current_user: User = Depends(get_current_user), db=Depends(get_db)):
     # Lock this user's row until the transaction ends, so two requests
     # arriving at the same time can't both pass the check below.
-    await db.execute(
-        select(User.id).where(User.id == current_user.id).with_for_update()
-    )
+    await db.execute(select(User.id).where(User.id == current_user.id).with_for_update())
 
     active_keys = (
         await db.execute(
@@ -273,33 +249,23 @@ async def generate_api_key(
     if active_keys >= MAX_ACTIVE_KEYS_PER_USER:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Key limit reached ({MAX_ACTIVE_KEYS_PER_USER} active keys per user)"
+            detail=f"Key limit reached ({MAX_ACTIVE_KEYS_PER_USER} active keys per user)",
         )
 
     raw_api_key = generate_api_key_value()
 
     api_key = APIKey(
-        key_value=hash_api_key(raw_api_key),
-        user_id=current_user.id,
-        is_active=True,
-        quota_limit=10
+        key_value=hash_api_key(raw_api_key), user_id=current_user.id, is_active=True, quota_limit=10
     )
 
     db.add(api_key)
     await db.commit()
 
-    return APIKeyResponse(
-        id=api_key.id,
-        api_key=raw_api_key,
-        status="active"
-    )
+    return APIKeyResponse(id=api_key.id, api_key=raw_api_key, status="active")
 
 
 @app.get("/api/v1/keys", response_model=list[APIKeyInfo])
-async def list_api_keys(
-    current_user: User = Depends(get_current_user),
-    db=Depends(get_db)
-):
+async def list_api_keys(current_user: User = Depends(get_current_user), db=Depends(get_db)):
     result = await db.execute(
         select(APIKey).where(APIKey.user_id == current_user.id).order_by(APIKey.id)
     )
@@ -308,9 +274,7 @@ async def list_api_keys(
 
 @app.delete("/api/v1/keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def revoke_api_key(
-    key_id: int,
-    current_user: User = Depends(get_current_user),
-    db=Depends(get_db)
+    key_id: int, current_user: User = Depends(get_current_user), db=Depends(get_db)
 ):
     # Filtering by user_id means other users' keys look like "not found".
     result = await db.execute(
@@ -319,10 +283,7 @@ async def revoke_api_key(
     api_key = result.scalar_one_or_none()
 
     if api_key is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="API key not found"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found")
 
     # Revoking twice is harmless. The key stays in the table, inactive, so
     # it stops working immediately and no longer counts toward the key limit.
@@ -332,21 +293,12 @@ async def revoke_api_key(
 
 @app.get("/api/v1/auth/me")
 async def get_me(current_user: User = Depends(get_current_user)):
-    return {
-        "id": current_user.id,
-        "username": current_user.username
-    }
+    return {"id": current_user.id, "username": current_user.username}
 
 
 @app.get("/api/v1/test-api-key")
-async def test_api_key(
-    key: APIKey = Depends(get_current_api_key)
-):
-    return {
-        "message": "API key is valid",
-        "user_id": key.user_id,
-        "quota_limit": key.quota_limit
-    }
+async def test_api_key(key: APIKey = Depends(get_current_api_key)):
+    return {"message": "API key is valid", "user_id": key.user_id, "quota_limit": key.quota_limit}
 
 
 @app.get("/api/v1/services", response_model=list[ServiceInfo])
@@ -359,25 +311,18 @@ async def list_services(current_user: User = Depends(get_current_user)):
 
 
 async def proxy_request(
-    service: str,
-    path: str,
-    request: Request,
-    key: APIKey = Depends(get_current_api_key)
+    service: str, path: str, request: Request, key: APIKey = Depends(get_current_api_key)
 ):
     registered = SERVICES.get(service)
 
     if registered is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Service not found"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Service not found")
     try:
         target_url = build_target_url(registered, path)
     except InvalidPath:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid path"
-        )
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid path"
+        ) from None
 
     try:
         body = await request.body()
@@ -445,26 +390,23 @@ async def proxy_request(
         breaker.record_failure()
         reported = True
         raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="Downstream service timeout"
-        )
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="Downstream service timeout"
+        ) from None
     except httpx.ConnectError:
         outcome = "connect_error"
         breaker.record_failure()
         reported = True
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Downstream service unavailable"
-        )
+            status_code=status.HTTP_502_BAD_GATEWAY, detail="Downstream service unavailable"
+        ) from None
     except httpx.RequestError:
         # Any other network or protocol failure talking to the downstream.
         outcome = "request_error"
         breaker.record_failure()
         reported = True
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Downstream request failed"
-        )
+            status_code=status.HTTP_502_BAD_GATEWAY, detail="Downstream request failed"
+        ) from None
     finally:
         if not reported:
             breaker.release()
@@ -490,9 +432,7 @@ async def proxy_request(
     }
 
     return Response(
-        content=response.content,
-        status_code=response.status_code,
-        headers=response_headers
+        content=response.content, status_code=response.status_code, headers=response_headers
     )
 
 

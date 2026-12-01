@@ -108,9 +108,7 @@ def fake_downstream(mocked_client):
     ):
 
         def use(handler):
-            app.state.http_client = httpx.AsyncClient(
-                transport=httpx.MockTransport(handler)
-            )
+            app.state.http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
         yield use
 

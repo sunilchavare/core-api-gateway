@@ -29,9 +29,9 @@ class ServiceEntry(BaseModel):
         try:
             parts = urlsplit(value)
             hostname = parts.hostname
-            parts.port  # raises ValueError for a bad port
+            _ = parts.port  # reading the port raises ValueError for a bad one
         except ValueError:
-            raise ValueError("not a valid URL")
+            raise ValueError("not a valid URL") from None
         if parts.scheme not in ("http", "https") or not hostname:
             raise ValueError("must start with http:// or https:// and include a host")
         if parts.username or parts.password:

@@ -9,9 +9,7 @@ MAX_PASSWORD_BYTES = 72
 
 class UserRegisterRequest(BaseModel):
     # Surrounding whitespace is removed so "bob " and "bob" are the same user.
-    username: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=3, max_length=50)
-    ]
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=50)]
     password: str = Field(min_length=8)
 
     @field_validator("password")

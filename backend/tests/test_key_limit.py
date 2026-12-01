@@ -6,9 +6,7 @@ pytestmark = pytest.mark.integration
 
 
 def generate_key(client, token):
-    return client.post(
-        "/api/v1/keys/generate", headers={"Authorization": f"Bearer {token}"}
-    )
+    return client.post("/api/v1/keys/generate", headers={"Authorization": f"Bearer {token}"})
 
 
 def test_user_cannot_exceed_the_active_key_limit(client, new_access_token):

@@ -35,8 +35,6 @@ def test_simultaneous_registrations_never_crash(client):
 def test_token_with_non_numeric_subject_is_rejected(client):
     token = create_access_token({"sub": "not-a-number"})
 
-    response = client.get(
-        "/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}
-    )
+    response = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
 
     assert response.status_code == 401

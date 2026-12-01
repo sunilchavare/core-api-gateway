@@ -50,7 +50,9 @@ def test_several_services_can_be_registered(make_settings):
     )
 
     assert set(settings.services) == {"hello", "billing"}
-    assert settings.services["billing"].url == "https://billing.internal/api"  # trailing slash removed
+    assert (
+        settings.services["billing"].url == "https://billing.internal/api"
+    )  # trailing slash removed
     assert settings.services["billing"].timeout == 5
     assert settings.services["hello"].timeout is None
 
@@ -243,9 +245,7 @@ def test_encoded_dot_segments_are_rejected_before_reaching_the_downstream(
 
     two_services(downstream)
 
-    response = mocked_client.get(
-        "/api/v1/proxy/billing/%2e%2e/%2e%2e/admin", headers=API_KEY
-    )
+    response = mocked_client.get("/api/v1/proxy/billing/%2e%2e/%2e%2e/admin", headers=API_KEY)
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Invalid path"

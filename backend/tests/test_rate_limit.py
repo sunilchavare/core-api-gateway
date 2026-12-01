@@ -28,7 +28,9 @@ def run_with_fake_redis(monkeypatch):
             monkeypatch.setattr(rate_limit, "redis_client", client)
             # The script object is bound to a client, so rebuild it for the fake.
             monkeypatch.setattr(
-                rate_limit, "_sliding_window_script", client.register_script(rate_limit.SLIDING_WINDOW_LUA)
+                rate_limit,
+                "_sliding_window_script",
+                client.register_script(rate_limit.SLIDING_WINDOW_LUA),
             )
             return await scenario(client)
 
@@ -75,9 +77,13 @@ def test_no_burst_across_a_window_boundary(run_with_fake_redis):
         limit = 3
         results = [(await rate_limit.check_rate_limit("key-c", limit, window))[0]]  # t = 0.0
         await asyncio.sleep(0.6)
-        results += [(await rate_limit.check_rate_limit("key-c", limit, window))[0] for _ in range(2)]  # t = 0.6
+        results += [
+            (await rate_limit.check_rate_limit("key-c", limit, window))[0] for _ in range(2)
+        ]  # t = 0.6
         await asyncio.sleep(0.5)  # t = 1.1: the first request has aged out, the other two have not
-        results += [(await rate_limit.check_rate_limit("key-c", limit, window))[0] for _ in range(3)]
+        results += [
+            (await rate_limit.check_rate_limit("key-c", limit, window))[0] for _ in range(3)
+        ]
         return results
 
     # A fixed window would reset at t = 1.0 and allow all three late requests.
@@ -114,7 +120,9 @@ def test_retry_after_is_at_least_one_second(run_with_fake_redis):
         seconds, micros = await client.time()
         now_ms = seconds * 1000 + micros // 1000
         # Leaves the window in about 100 ms, which must still report a whole second.
-        await client.zadd(redis_key("key-f"), {"old-request": now_ms - (WINDOW_SECONDS * 1000 - 100)})
+        await client.zadd(
+            redis_key("key-f"), {"old-request": now_ms - (WINDOW_SECONDS * 1000 - 100)}
+        )
         return await rate_limit.check_rate_limit("key-f", 1)
 
     allowed, retry_after = run_with_fake_redis(scenario)
@@ -173,12 +181,12 @@ def test_allowed_request_returns_the_key(monkeypatch):
 
 def test_fails_open_when_redis_is_down(monkeypatch, caplog):
     # Nothing listens on port 1, so every command raises ConnectionError.
-    dead_redis = redis.asyncio.Redis(
-        host="127.0.0.1", port=1, socket_connect_timeout=1
-    )
+    dead_redis = redis.asyncio.Redis(host="127.0.0.1", port=1, socket_connect_timeout=1)
     monkeypatch.setattr(rate_limit, "redis_client", dead_redis)
     monkeypatch.setattr(
-        rate_limit, "_sliding_window_script", dead_redis.register_script(rate_limit.SLIDING_WINDOW_LUA)
+        rate_limit,
+        "_sliding_window_script",
+        dead_redis.register_script(rate_limit.SLIDING_WINDOW_LUA),
     )
 
     before = REGISTRY.get_sample_value("gateway_rate_limit_redis_errors_total") or 0.0
@@ -205,7 +213,9 @@ def test_concurrent_requests_cannot_exceed_the_quota(monkeypatch):
         )
         monkeypatch.setattr(rate_limit, "redis_client", client)
         monkeypatch.setattr(
-            rate_limit, "_sliding_window_script", client.register_script(rate_limit.SLIDING_WINDOW_LUA)
+            rate_limit,
+            "_sliding_window_script",
+            client.register_script(rate_limit.SLIDING_WINDOW_LUA),
         )
         key = f"race-{time.time_ns()}"
         try:

@@ -398,6 +398,15 @@ source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 ```
 
+### Code style
+
+The backend is checked with [Ruff](https://docs.astral.sh/ruff/) (lint and formatting, configured in `backend/ruff.toml`). CI runs both checks, so run them before you push:
+
+```bash
+ruff check .          # lint
+ruff format .         # fix formatting
+```
+
 ### Unit tests
 
 The app's settings require `SECRET_KEY` and `DATABASE_URL` to be set, even though unit tests never connect to a database. Dummy values are enough:

@@ -1,8 +1,7 @@
 import hashlib
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
@@ -85,7 +84,7 @@ def test_a_refresh_token_lasts_the_configured_number_of_days(login):
             "SELECT expires_at FROM refresh_tokens WHERE token_hash = %s", (sha256(token),)
         ).fetchone()
 
-    expected = datetime.now(timezone.utc) + timedelta(days=settings.refresh_token_days)
+    expected = datetime.now(UTC) + timedelta(days=settings.refresh_token_days)
     assert abs(expires_at - expected) < timedelta(minutes=2)
 
 
@@ -148,7 +147,9 @@ def test_reusing_an_old_token_signs_out_the_whole_session(client, login):
 
     assert refresh(client, first["refresh_token"]).status_code == 401  # replay
 
-    assert refresh(client, second["refresh_token"]).status_code == 401  # legitimate token revoked too
+    assert (
+        refresh(client, second["refresh_token"]).status_code == 401
+    )  # legitimate token revoked too
 
 
 def test_replaying_a_token_is_counted_and_logged(client, login, caplog):
@@ -187,7 +188,8 @@ def test_an_expired_refresh_token_is_rejected(client, login):
     token = login()["refresh_token"]
     with database() as conn:
         conn.execute(
-            "UPDATE refresh_tokens SET expires_at = now() - interval '1 second' WHERE token_hash = %s",
+            "UPDATE refresh_tokens SET expires_at = now() - interval '1 second' "
+            "WHERE token_hash = %s",
             (sha256(token),),
         )
 
@@ -217,7 +219,9 @@ def test_simultaneous_use_of_one_token_never_gives_out_two_sessions(client, logi
         token = login()["refresh_token"]
 
         with ThreadPoolExecutor(max_workers=16) as pool:
-            codes = sorted(pool.map(lambda _: refresh(client, token).status_code, range(16)))
+            codes = sorted(
+                pool.map(lambda _, token=token: refresh(client, token).status_code, range(16))
+            )
 
         # The row lock lets exactly one request win. The rest look like replays.
         assert codes.count(200) == 1, codes
